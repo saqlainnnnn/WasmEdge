@@ -6,6 +6,53 @@
 namespace WasmEdge {
 namespace Loader {
 
+namespace {
+
+struct EncodedOpCode {
+  uint8_t Len;
+  uint8_t Bytes[4];
+};
+
+constexpr EncodedOpCode encodeOpCode1(uint8_t Prefix) noexcept {
+  return {1, {Prefix, 0, 0, 0}};
+}
+
+constexpr EncodedOpCode encodeOpCodeExt(uint8_t Prefix,
+                                        uint32_t Extend) noexcept {
+  EncodedOpCode Enc{1, {Prefix, 0, 0, 0}};
+  do {
+    uint8_t X = static_cast<uint8_t>(Extend & 0x7FU);
+    Extend >>= 7;
+    if (Extend != 0) {
+      X |= 0x80U;
+    }
+    Enc.Bytes[Enc.Len++] = X;
+  } while (Extend != 0);
+  return Enc;
+}
+
+constexpr EncodedOpCode kOpCodeTable[] = {
+#define UseOpCode
+#define Line(NAME, STRING, PREFIX) encodeOpCode1(static_cast<uint8_t>(PREFIX)),
+#define Line_FB(NAME, STRING, PREFIX, EXTEND)                                  \
+  encodeOpCodeExt(static_cast<uint8_t>(PREFIX), static_cast<uint32_t>(EXTEND)),
+#define Line_FC(NAME, STRING, PREFIX, EXTEND)                                  \
+  encodeOpCodeExt(static_cast<uint8_t>(PREFIX), static_cast<uint32_t>(EXTEND)),
+#define Line_FD(NAME, STRING, PREFIX, EXTEND)                                  \
+  encodeOpCodeExt(static_cast<uint8_t>(PREFIX), static_cast<uint32_t>(EXTEND)),
+#define Line_FE(NAME, STRING, PREFIX, EXTEND)                                  \
+  encodeOpCodeExt(static_cast<uint8_t>(PREFIX), static_cast<uint32_t>(EXTEND)),
+#include "common/enum.inc"
+#undef Line
+#undef Line_FB
+#undef Line_FC
+#undef Line_FD
+#undef Line_FE
+#undef UseOpCode
+};
+
+} // namespace
+
 // Serialize instruction. See "include/loader/serialize.h".
 void Serializer::serializeInstruction(
     const AST::Instruction &Instr,
@@ -22,42 +69,15 @@ void Serializer::serializeInstruction(
     serializeU64(Instr.getMemoryOffset(), OutVec);
   };
 
-  // Serialize OpCode.
-  switch (Instr.getOpCode()) {
-#define UseOpCode
-#define Line(NAME, STRING, PREFIX)                                             \
-  case OpCode::NAME:                                                           \
-    OutVec.push_back(static_cast<uint8_t>(PREFIX));                            \
-    break;
-#define Line_FB(NAME, STRING, PREFIX, EXTEND)                                  \
-  case OpCode::NAME:                                                           \
-    OutVec.push_back(static_cast<uint8_t>(PREFIX));                            \
-    serializeU32(EXTEND, OutVec);                                              \
-    break;
-#define Line_FC(NAME, STRING, PREFIX, EXTEND)                                  \
-  case OpCode::NAME:                                                           \
-    OutVec.push_back(static_cast<uint8_t>(PREFIX));                            \
-    serializeU32(EXTEND, OutVec);                                              \
-    break;
-#define Line_FD(NAME, STRING, PREFIX, EXTEND)                                  \
-  case OpCode::NAME:                                                           \
-    OutVec.push_back(static_cast<uint8_t>(PREFIX));                            \
-    serializeU32(EXTEND, OutVec);                                              \
-    break;
-#define Line_FE(NAME, STRING, PREFIX, EXTEND)                                  \
-  case OpCode::NAME:                                                           \
-    OutVec.push_back(static_cast<uint8_t>(PREFIX));                            \
-    serializeU32(EXTEND, OutVec);                                              \
-    break;
-#include "common/enum.inc"
-#undef Line
-#undef Line_FB
-#undef Line_FC
-#undef Line_FD
-#undef Line_FE
-#undef UseOpCode
-  default:
-    assumingUnreachable();
+  // Serialize OpCode via pre-encoded lookup table.
+  const auto OpIdx = static_cast<size_t>(Instr.getOpCode());
+  assuming(OpIdx < sizeof(kOpCodeTable) / sizeof(kOpCodeTable[0]));
+  const auto &Enc = kOpCodeTable[OpIdx];
+  OutVec.push_back(Enc.Bytes[0]);
+  if (unlikely(Enc.Len > 1)) {
+    for (uint8_t I = 1; I < Enc.Len; ++I) {
+      OutVec.push_back(Enc.Bytes[I]);
+    }
   }
 
   auto serializeBlockType = [this, &OutVec](const BlockType &Type) {

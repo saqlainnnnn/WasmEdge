@@ -10,17 +10,17 @@ namespace Loader {
 void Serializer::serializeSection(const AST::CustomSection &Sec,
                                   std::vector<uint8_t> &OutVec) const noexcept {
   // Custom section: 0x00 + size:u32 + name:vec(byte) + content:byte*.
-  // Section ID.
+  const uint32_t NameSize = static_cast<uint32_t>(Sec.getName().size());
+  const uint32_t ContentSize = static_cast<uint32_t>(Sec.getContent().size());
+  const uint32_t SecSize = leb128U32Size(NameSize) + NameSize + ContentSize;
+  // Section ID and size.
   OutVec.push_back(0x00U);
-  auto OrgSize = OutVec.size();
+  serializeU32(SecSize, OutVec);
   // Name: vec(byte).
-  serializeU32(static_cast<uint32_t>(Sec.getName().size()), OutVec);
+  serializeU32(NameSize, OutVec);
   OutVec.insert(OutVec.end(), Sec.getName().begin(), Sec.getName().end());
   // Content: byte*.
   OutVec.insert(OutVec.end(), Sec.getContent().begin(), Sec.getContent().end());
-  // Backward insert the section size.
-  serializeU32(static_cast<uint32_t>(OutVec.size() - OrgSize), OutVec,
-               std::next(OutVec.begin(), static_cast<ptrdiff_t>(OrgSize)));
 }
 
 // Serialize type section. See "include/loader/serialize.h".
@@ -30,27 +30,29 @@ void Serializer::serializeSection(const AST::TypeSection &Sec,
   auto STypes = Sec.getContent();
 
   if (STypes.size() > 0) {
+    // Count recursive type groups up front so the section body is shifted only
+    // once for the section size.
+    uint32_t RecCnt = 0;
+    for (uint32_t I = 0; I < STypes.size(); I++) {
+      if (!STypes[I].isInRecType() || STypes[I].getRecursiveInfo().Index == 0) {
+        RecCnt++;
+      }
+    }
     // Section ID.
     OutVec.push_back(0x01U);
     auto OrgSize = OutVec.size();
-    uint32_t RecCnt = 0;
+    serializeU32(RecCnt, OutVec);
     // Content: vec(rectype).
     for (uint32_t I = 0; I < STypes.size(); I++) {
       auto RecInfo = STypes[I].getRecursiveInfo();
-      if (!STypes[I].isInRecType()) {
-        RecCnt++;
-      } else if (RecInfo.Index == 0) {
+      if (STypes[I].isInRecType() && RecInfo.Index == 0) {
         // First element of a recursive type group.
         OutVec.push_back(static_cast<uint8_t>(TypeCode::Rec));
         serializeU32(RecInfo.RecTypeSize, OutVec);
-        RecCnt++;
       }
       serializeType(STypes[I], OutVec);
     }
-    // Backward insert the recursive type vector size, then the section size in
-    // front of it.
-    serializeU32(RecCnt, OutVec,
-                 std::next(OutVec.begin(), static_cast<ptrdiff_t>(OrgSize)));
+    // Backward insert the section size.
     serializeU32(static_cast<uint32_t>(OutVec.size() - OrgSize), OutVec,
                  std::next(OutVec.begin(), static_cast<ptrdiff_t>(OrgSize)));
   }
@@ -163,11 +165,57 @@ void Serializer::serializeSection(const AST::CodeSection &Sec,
 void Serializer::serializeSection(const AST::DataSection &Sec,
                                   std::vector<uint8_t> &OutVec) const noexcept {
   // Data section: 0x0B + size:u32 + content:vec(dataseg).
-  serializeSectionContent(
-      Sec, 0x0BU, OutVec,
-      [this](const AST::DataSegment &R, std::vector<uint8_t> &V) {
-        serializeSegment(R, V);
-      });
+  auto Content = Sec.getContent();
+  if (Content.empty()) {
+    return;
+  }
+  assuming(Content.size() <= UINT32_MAX);
+  const uint32_t Count = static_cast<uint32_t>(Content.size());
+
+  // Serialize segment headers first so the exact section size is known before
+  // copying segment data payloads, avoiding a backward memmove of all payloads.
+  std::vector<uint8_t> Headers;
+  Headers.reserve(Count * 12);
+  std::vector<size_t> HeaderOffsets;
+  HeaderOffsets.reserve(Count + 1);
+  uint64_t SecSize = leb128U32Size(Count);
+  for (const auto &Seg : Content) {
+    HeaderOffsets.push_back(Headers.size());
+    switch (Seg.getMode()) {
+    case AST::DataSegment::DataMode::Active:
+      if (Seg.getIdx() != 0) {
+        Headers.push_back(0x02U);
+        serializeU32(Seg.getIdx(), Headers);
+      } else {
+        Headers.push_back(0x00U);
+      }
+      serializeExpression(Seg.getExpr(), Headers);
+      break;
+    case AST::DataSegment::DataMode::Passive:
+      Headers.push_back(0x01U);
+      break;
+    default:
+      assumingUnreachable();
+    }
+    assuming(Seg.getData().size() <= UINT32_MAX);
+    const uint32_t DataLen = static_cast<uint32_t>(Seg.getData().size());
+    serializeU32(DataLen, Headers);
+    SecSize += (Headers.size() - HeaderOffsets.back()) + DataLen;
+  }
+  HeaderOffsets.push_back(Headers.size());
+
+  assuming(SecSize <= UINT32_MAX);
+  OutVec.push_back(0x0BU);
+  serializeU32(static_cast<uint32_t>(SecSize), OutVec);
+  serializeU32(Count, OutVec);
+  for (uint32_t I = 0; I < Count; ++I) {
+    OutVec.insert(OutVec.end(),
+                  Headers.begin() + static_cast<ptrdiff_t>(HeaderOffsets[I]),
+                  Headers.begin() +
+                      static_cast<ptrdiff_t>(HeaderOffsets[I + 1]));
+    const auto &Data = Content[I].getData();
+    OutVec.insert(OutVec.end(), Data.begin(), Data.end());
+  }
 }
 
 // Serialize datacount section. See "include/loader/serialize.h".

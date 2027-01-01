@@ -70,10 +70,10 @@ public:
   void serializeType(const AST::GlobalType &Type,
                      std::vector<uint8_t> &OutVec) const noexcept;
   void serializeU32(uint32_t Num, std::vector<uint8_t> &OutVec) const noexcept {
-    serializeUN<uint32_t, 32>(Num, OutVec, OutVec.end());
+    serializeUNAppend<uint32_t>(Num, OutVec);
   }
   void serializeU64(uint64_t Num, std::vector<uint8_t> &OutVec) const noexcept {
-    serializeUN<uint64_t, 64>(Num, OutVec, OutVec.end());
+    serializeUNAppend<uint64_t>(Num, OutVec);
   }
   void serializeS32(int32_t Num, std::vector<uint8_t> &OutVec) const noexcept {
     serializeSN<int32_t, 32>(Num, OutVec);
@@ -131,6 +131,33 @@ private:
 
   /// \name Helper functions
   /// @{
+  static constexpr uint32_t leb128U32Size(uint32_t Num) noexcept {
+    uint32_t Len = 1;
+    while (Num >= 0x80U) {
+      Num >>= 7;
+      ++Len;
+    }
+    return Len;
+  }
+
+  template <typename NumType>
+  static void serializeUNAppend(NumType Num,
+                                std::vector<uint8_t> &OutVec) noexcept {
+    auto U = static_cast<std::make_unsigned_t<NumType>>(Num);
+    if (likely(U < 0x80U)) {
+      OutVec.push_back(static_cast<uint8_t>(U));
+      return;
+    }
+    do {
+      uint8_t X = static_cast<uint8_t>(U & 0x7FU);
+      U >>= 7;
+      if (U) {
+        X |= 0x80U;
+      }
+      OutVec.push_back(X);
+    } while (U);
+  }
+
   template <typename NumType, size_t N>
   void serializeUN(NumType Num, std::vector<uint8_t> &OutVec,
                    std::vector<uint8_t>::iterator It) const noexcept {
@@ -159,8 +186,11 @@ private:
 
   template <typename NumType, size_t N>
   void serializeSN(NumType Num, std::vector<uint8_t> &OutVec) const noexcept {
-    uint8_t Buf[N / 7 + 1];
-    uint32_t Len = 0;
+    if (likely(Num >= -64 && Num < 64)) {
+      OutVec.push_back(static_cast<uint8_t>(
+          static_cast<std::make_unsigned_t<NumType>>(Num) & 0x7FU));
+      return;
+    }
     bool More = true;
     while (More) {
       uint8_t X = static_cast<std::make_unsigned_t<NumType>>(Num) & 0x7FU;
@@ -170,10 +200,8 @@ private:
       } else {
         X |= 0x80;
       }
-      Buf[Len] = X;
-      Len++;
+      OutVec.push_back(X);
     }
-    OutVec.insert(OutVec.end(), Buf, Buf + Len);
   }
 
   void serializeS33(int64_t Num, std::vector<uint8_t> &OutVec) const noexcept {

@@ -400,6 +400,9 @@ public:
   /// Check whether the buffer is empty.
   bool empty() const noexcept { return Data.empty(); }
 
+  /// Getter for the buffer size in bytes.
+  size_t byteSize() const noexcept { return Data.size(); }
+
   /// Getter for the first instruction.
   Instruction front() const noexcept {
     assuming(!empty());

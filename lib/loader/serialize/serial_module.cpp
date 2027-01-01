@@ -13,7 +13,21 @@ namespace Loader {
 Expect<std::vector<uint8_t>>
 Serializer::serializeModule(const AST::Module &Mod) const noexcept {
   std::vector<uint8_t> OutVec;
-  OutVec.reserve(Mod.getMagic().size() + Mod.getVersion().size());
+  size_t EstSize = Mod.getMagic().size() + Mod.getVersion().size();
+  for (const auto &Custom : Mod.getCustomSections()) {
+    EstSize += 6 + 5 + Custom.getName().size() + Custom.getContent().size();
+  }
+  for (const auto &DataSeg : Mod.getDataSection().getContent()) {
+    EstSize += 16 + DataSeg.getData().size();
+  }
+  for (const auto &CodeSeg : Mod.getCodeSection().getContent()) {
+    const size_t SegHint = CodeSeg.getSegSize();
+    const size_t FallbackHint = CodeSeg.getExpr().getInstrs().byteSize() / 3;
+    EstSize += 5 + (SegHint > 0 ? SegHint : FallbackHint + 16);
+  }
+  EstSize += Mod.getTypeSection().getContent().size() * 8;
+  EstSize += Mod.getFunctionSection().getContent().size() * 2;
+  OutVec.reserve(EstSize);
   // Serialize Magic and Version.
   OutVec.insert(OutVec.end(), Mod.getMagic().begin(), Mod.getMagic().end());
   OutVec.insert(OutVec.end(), Mod.getVersion().begin(), Mod.getVersion().end());
