@@ -90,9 +90,12 @@ Expect<std::vector<Byte>> FileMgr::readBytes(size_t SizeToRead) {
   LastPos = Pos;
   // Check whether reading exceeds the data boundary before allocating.
   EXPECTED_TRY(testRead(SizeToRead));
-  // Read bytes into vector.
-  std::vector<Byte> Buf(SizeToRead);
-  EXPECTED_TRY(readBytes(Buf));
+  // Read bytes into vector without redundant zero-initialization.
+  std::vector<Byte> Buf;
+  if (likely(SizeToRead > 0)) {
+    Buf.assign(Data + Pos, Data + Pos + SizeToRead);
+    Pos += SizeToRead;
+  }
   return Buf;
 }
 

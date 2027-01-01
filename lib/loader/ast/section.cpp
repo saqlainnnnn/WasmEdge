@@ -34,7 +34,7 @@ Expect<void> Loader::loadSection(AST::CustomSection &Sec) {
     EXPECTED_TRY(
         std::vector<uint8_t> Bytes,
         FMgr.readBytes(Sec.getContentSize() - ReadSize).map_error(ReportError));
-    Sec.getContent().insert(Sec.getContent().end(), Bytes.begin(), Bytes.end());
+    Sec.getContent() = std::move(Bytes);
     return {};
   });
 }
